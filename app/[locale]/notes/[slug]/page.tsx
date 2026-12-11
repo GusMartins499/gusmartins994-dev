@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { MDXRemote } from "next-mdx-remote/rsc";
+import remarkGfm from "remark-gfm";
 import {
   getAllNotes,
   getNote,
@@ -194,7 +195,17 @@ export default async function NotePage({
       )}
 
       <div className="leading-relaxed">
-        <MDXRemote source={note.content} components={getMdxComponents(dict)} />
+        <MDXRemote
+          source={note.content}
+          components={getMdxComponents(dict)}
+          options={{
+            mdxOptions: {
+              // Tabelas e links automáticos do GFM. Til simples não vira
+              // tachado, porque os notes usam "~2,5s" para valor aproximado.
+              remarkPlugins: [[remarkGfm, { singleTilde: false }]],
+            },
+          }}
+        />
       </div>
 
       {/* Fim do post: o chat já sabe o conteúdo desta note — em vez de

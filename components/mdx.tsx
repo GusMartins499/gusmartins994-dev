@@ -104,6 +104,23 @@ export function getMdxComponents(dict: Dictionary): MDXComponents {
       />
     ),
     hr: () => <hr className="my-8 border-base-300" />,
+    table: (props) => (
+      <div className="my-5 overflow-x-auto">
+        <table className="w-full border-collapse text-sm" {...props} />
+      </div>
+    ),
+    th: (props) => (
+      <th
+        className="border-b border-base-300 px-3 py-2 text-left font-medium text-primary"
+        {...props}
+      />
+    ),
+    td: (props) => (
+      <td
+        className="border-b border-base-300 px-3 py-2 text-base-content"
+        {...props}
+      />
+    ),
     // Componente pra imagens otimizadas (next/image) usado direto no MDX.
     Fig,
     LinkCard,
