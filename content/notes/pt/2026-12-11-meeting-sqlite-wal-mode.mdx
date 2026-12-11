@@ -1,0 +1,54 @@
+---
+title: "O modo WAL do SQLite"
+description: "Eu não sabia o que era o modo WAL do SQLite, então fui estudar e rodei um pequeno benchmark comparando com o modo padrão"
+date: 2026-12-11
+tags: [sqlite, golang]
+---
+
+Uns dias atrás eu estava navegando no X e encontrei um post sobre o modo WAL no SQLite. Eu não fazia a menor ideia do que era aquilo, então comecei a pesquisar. Eu conhecia o SQLite e já tinha usado em alguns projetos, mas só em projetos pequenos e nunca no trabalho.
+
+## Como o SQLite funciona por dentro
+
+Antes de seguir, tinha uma coisa que eu precisava entender primeiro. Um banco SQLite é um único arquivo `.db`, mas dentro dele os dados são divididos em pedaços de tamanho fixo chamados páginas (4KB cada, por padrão). Cada tabela e cada índice fica nas suas próprias páginas, e o SQLite sempre lê e escreve páginas inteiras. Então, se você muda uma linha com só alguns bytes, o SQLite trabalha com a página inteira de 4KB onde essa linha está.
+
+<Fig src="sqlite-pages.png" alt="Por dentro de um arquivo de banco SQLite: o app.db dividido em páginas de 4 KB para o cabeçalho e o schema, a tabela products, o índice de products e a tabela orders; um UPDATE que muda poucos bytes faz o SQLite ler e escrever a página inteira de 4 KB" />
+
+Comecei a ler a [documentação](https://www.sqlite.org/wal.html) e a aprender sobre o `journal_mode`. O padrão é `journal_mode=DELETE`, que implementa commit e rollback atômicos. Nesse modo, antes de mudar qualquer coisa no banco, o SQLite salva uma cópia do conteúdo original das páginas que vão mudar em um arquivo separado chamado rollback journal (`app.db-journal`, por exemplo). Com esse arquivo, o SQLite consegue desfazer uma transação quando você roda um `ROLLBACK`. Ele também consegue recuperar o banco se acontecer uma queda de energia ou um crash no meio de uma transação.
+
+Quando a transação termina (commit), as mudanças são salvas no arquivo principal (o seu banco) e o arquivo de journal é apagado. Apagar o journal é, na verdade, o que marca o commit. Se o journal ainda estiver lá, a transação é considerada incompleta e é desfeita.
+
+## Com o modo WAL
+
+Pense no seu banco como um caderno e no WAL como um bloquinho de notas ao lado dele. Quando você muda alguma coisa, o SQLite não mexe no caderno: ele escreve uma cópia de cada página alterada no fim do bloquinho (o arquivo `-wal`). Nada é sobrescrito ali, ele só vai adicionando páginas no fim.
+
+De tempos em tempos, o SQLite copia as páginas do bloquinho de volta para o caderno (isso se chama checkpoint), e isso acontece separado das suas transações (por padrão, quando o arquivo `-wal` chega a umas 1000 páginas). Depois disso, o bloquinho pode começar do zero. Isso é muito mais rápido que o modo padrão porque o caderno (o seu banco) não é mexido durante uma transação, e as conexões de leitura podem continuar lendo sem esperar quem está escrevendo. Mesmo com o modo WAL, uma coisa não muda: continua sendo só uma escrita por vez.
+
+## Meu laboratório do modo WAL
+
+Eu fiz uma pequena API de CRUD em Golang com dois bancos, um no modo padrão e o outro no modo WAL. Depois mandei 200 clientes ao mesmo tempo para a API, com 50.000 requisições no total. A maioria era leitura (60%), e o resto era criação, atualização, remoção e listagem.
+
+```bash
+./bench.sh -concurrency 200 -requests 50000 -seed 5000
+```
+
+Estes foram os resultados:
+
+| | PADRÃO | WAL |
+|---|---|---|
+| Tempo total | 3m20s | 2,6s |
+| Requisições por segundo | 250 | 19.507 |
+| Erros | 62 | 0 |
+| Leitura p50 | 492ms | 6,6ms |
+| Leitura p99 | 3,9s | 42ms |
+
+Esses números saíram da minha máquina, então o que importa aqui é a comparação, não os números em si.
+
+Dá uma olhada: https://github.com/GusMartins499/sqlite-wal-lab
+
+## O arquivo WAL
+
+O modo WAL não é mágica, você precisa prestar atenção. No meu laboratório, no fim o arquivo `-wal` tinha uns 81MB, enquanto o banco em si tinha só 2,6MB. Com leituras o tempo todo, o checkpoint nunca teve a chance de terminar. O SQLite tem algumas opções para deixar esse arquivo menor, como o `journal_size_limit`, e você também pode rodar um checkpoint no modo `TRUNCATE` para esvaziar o arquivo `-wal`.
+
+## Vale a pena?
+
+Se você precisa de mais concorrência entre leituras e escritas e de commits mais rápidos, provavelmente vale a pena. Lembre que você precisa escolher os seus trade-offs. Sempre.

@@ -1,0 +1,54 @@
+---
+title: "SQLite WAL mode"
+description: "I did not know what SQLite's WAL mode was, so I dug into it and ran a small benchmark comparing it to the default mode"
+date: 2026-12-11
+tags: [sqlite, golang]
+---
+
+Some days ago I was surfing on X and I found a post about WAL mode in SQLite. I did not understand what the heck it was, so I started researching it. I knew SQLite and I had already used it in some projects, but only small ones and never at work.
+
+## How SQLite works under the hood
+
+Before going further, there is one thing I had to understand first. A SQLite database is a single `.db` file, but inside it the data is split into fixed-size chunks called pages (4KB each by default). Each table and each index lives in its own pages, and SQLite always reads and writes whole pages. So if you change a row with just a few bytes, SQLite works with the entire 4KB page where that row is.
+
+<Fig src="sqlite-pages.png" alt="Inside a SQLite database file: app.db split into 4 KB pages for the header and schema, the products table, the products index and the orders table; an UPDATE that changes a few bytes makes SQLite read and write the whole 4 KB page" />
+
+I started reading the [docs](https://www.sqlite.org/wal.html) and learning about `journal_mode`. The default is `journal_mode=DELETE`, which implements atomic commit and rollback. With this approach, before changing anything in the database, SQLite saves a copy of the original content of the pages that are about to change into a separate file called the rollback journal (`app.db-journal`, for example). With this file, SQLite can undo a transaction when you run a `ROLLBACK`. It can also recover the database if a power outage or a crash happens in the middle of a transaction.
+
+When the transaction finishes (commit), the changes are saved into the main file (your database) and the journal file is deleted. Deleting the journal is actually what marks the commit. If the journal is still there, the transaction is considered incomplete and gets rolled back.
+
+## With WAL mode
+
+Think of your database as a notebook and the WAL as a small notepad next to it. When you change something, SQLite does not touch the notebook: it writes a copy of each changed page at the end of the notepad (the `-wal` file). Nothing is overwritten there, it just keeps adding pages at the end.
+
+From time to time, SQLite copies the pages from the notepad back into the notebook (this is called a checkpoint), and this happens separately from your transactions (by default, when the `-wal` file reaches around 1000 pages). After that, the notepad can start over. This is much faster than the default mode because the notebook (your database) is not touched during a transaction, and reader connections can keep reading without waiting for the writer. Even with WAL mode, one thing does not change: there is still only one writer at a time.
+
+## My WAL mode lab
+
+I built a small CRUD API in Golang with two databases, one with the default mode and the other one with WAL mode. Then I hit the API with 200 clients at the same time, sending 50,000 requests in total. Most of them were reads (60%), and the rest were creates, updates, deletes and listings.
+
+```bash
+./bench.sh -concurrency 200 -requests 50000 -seed 5000
+```
+
+These were the results:
+
+| | DEFAULT | WAL |
+|---|---|---|
+| Total time | 3m20s | 2.6s |
+| Requests per second | 250 | 19,507 |
+| Errors | 62 | 0 |
+| Read p50 | 492ms | 6.6ms |
+| Read p99 | 3.9s | 42ms |
+
+These numbers came from my machine, so what matters here is the comparison, not the numbers themselves.
+
+Check it out: https://github.com/GusMartins499/sqlite-wal-lab
+
+## WAL file
+
+WAL mode is not magic, you need to pay attention. In my lab, at the end the `-wal` file had around 81MB, while the database itself had only 2.6MB. With readers all the time, the checkpoint never got the chance to finish. SQLite has some options to keep this file smaller, like `journal_size_limit`, and you can also run a checkpoint in `TRUNCATE` mode to empty the `-wal` file.
+
+## Worth it?
+
+If you need more concurrency between reads and writes plus faster commits, it is probably worth it. Keep in mind you need to choose your trade-offs. Always.
